@@ -38,15 +38,6 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <head>
-        <link
-          rel="preload"
-          as="image"
-          href="/images/items/leather-bomber.webp"
-          fetchPriority="high"
-        />
-        <link rel="preload" as="image" href="/images/runway/look-1.webp" />
-      </head>
       <body>{children}</body>
     </html>
   );
