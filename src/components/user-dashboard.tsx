@@ -11,25 +11,26 @@ import {
   Plus,
   RefreshCw,
   ShoppingBag,
+  Sparkles,
   Trash2,
   User,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { SessionUser } from "@/lib/auth";
 import {
   FULFILLMENT_OPTIONS,
   computeBagTotals,
   formatPrice,
-  type FulfillmentOption,
+  type PublicLook,
   type PublicProduct,
   type StoreSettings,
 } from "@/lib/catalog";
 import type { OrderRecord } from "@/lib/orders";
 
-type Tab = "orders" | "bag" | "saved" | "profile";
+type Tab = "orders" | "bag" | "saved" | "listings" | "profile";
 type CartRow = { productId: number; fulfillment: string; product: PublicProduct };
 
 const FLOW = ["pending", "confirmed", "shipped", "delivered"] as const;
@@ -75,57 +76,105 @@ export default function UserDashboard({
   const [cart, setCart] = useState<CartRow[]>([]);
   const [savedIds, setSavedIds] = useState<number[]>([]);
   const [catalog, setCatalog] = useState<PublicProduct[]>([]);
+  const [listings, setListings] = useState<{ products: PublicProduct[]; looks: PublicLook[] }>({ products: [], looks: [] });
   const [loading, setLoading] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [profile, setProfile] = useState(user);
+  const [loaded, setLoaded] = useState<Partial<Record<Tab, boolean>>>({});
+
+  const catalogRef = useRef<PublicProduct[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+  const seqRef = useRef(0);
+  const toastTimer = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(""), 2600);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(""), 2600);
   }, []);
 
-  const loadOrders = useCallback(async () => {
-    const data = await api<{ orders: OrderRecord[] }>("/api/orders");
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const loadOrders = useCallback(async (signal?: AbortSignal) => {
+    const data = await api<{ orders: OrderRecord[] }>("/api/orders", { signal });
     setOrders(data.orders);
   }, []);
-  const loadCart = useCallback(async () => {
-    const data = await api<{ items: CartRow[] }>("/api/cart");
+  const loadCart = useCallback(async (signal?: AbortSignal) => {
+    const data = await api<{ items: CartRow[] }>("/api/cart", { signal });
     setCart(data.items);
   }, []);
-  const loadSaved = useCallback(async () => {
+  const loadSaved = useCallback(async (signal?: AbortSignal) => {
     const [s, c] = await Promise.all([
-      api<{ ids: number[] }>("/api/saved"),
-      catalog.length ? Promise.resolve({ products: catalog }) : api<{ products: PublicProduct[] }>("/api/products"),
+      api<{ ids: number[] }>("/api/saved", { signal }),
+      catalogRef.current.length
+        ? Promise.resolve({ products: catalogRef.current })
+        : api<{ products: PublicProduct[] }>("/api/products", { signal }),
     ]);
     setSavedIds(s.ids);
-    if (!catalog.length) setCatalog(c.products);
-  }, [catalog]);
+    if (!catalogRef.current.length) {
+      catalogRef.current = c.products;
+      setCatalog(c.products);
+    }
+  }, []);
+  const loadListings = useCallback(async (signal?: AbortSignal) => {
+    const data = await api<{ products: PublicProduct[]; looks: PublicLook[] }>("/api/my/listings", { signal });
+    setListings(data);
+  }, []);
+
+  const invalidate = useCallback((...tabs: Tab[]) => {
+    setLoaded((prev) => {
+      const next = { ...prev };
+      for (const t of tabs) delete next[t];
+      return next;
+    });
+  }, []);
 
   const load = useCallback(
-    async (which: Tab) => {
+    async (which: Tab, force = false) => {
+      if (!force && loaded[which]) return;
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const seq = ++seqRef.current;
       setLoading(true);
       setError("");
       try {
-        if (which === "orders") await loadOrders();
-        if (which === "bag") await loadCart();
-        if (which === "saved") await loadSaved();
+        const signal = ctrl.signal;
+        if (which === "orders") await loadOrders(signal);
+        if (which === "bag") await loadCart(signal);
+        if (which === "saved") await loadSaved(signal);
+        if (which === "listings") await loadListings(signal);
+        if (seq === seqRef.current) setLoaded((prev) => ({ ...prev, [which]: true }));
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Could not load.");
+        if (!ctrl.signal.aborted) showToast(err instanceof Error ? err.message : "Could not load.");
       } finally {
-        setLoading(false);
+        if (seq === seqRef.current) setLoading(false);
       }
     },
-    [loadOrders, loadCart, loadSaved, showToast],
+    [loadOrders, loadCart, loadSaved, loadListings, showToast, loaded],
   );
 
+  // Keep the bag badge in the sidebar accurate across devices without an extra
+  // fetch when the customer later opens the bag tab.
   useEffect(() => {
-    // Switching tabs is an intentional external-data sync via the async loader.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load(tab);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+    if (tab === "bag" || loaded.bag) return;
+    void loadCart().then(() => setLoaded((prev) => ({ ...prev, bag: true }))).catch(() => {});
+  }, [loadCart, tab, loaded.bag]);
+
+  useEffect(() => {
+    if (loaded[tab]) return;
+    const id = window.setTimeout(() => {
+      void load(tab);
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [tab, load, loaded]);
 
   const totals = computeBagTotals(
     cart.map((c) => c.productId),
@@ -196,10 +245,11 @@ export default function UserDashboard({
         }),
       });
       setCart([]);
+      setOrders((prev) => [data.order, ...prev]);
+      setLoaded((prev) => ({ ...prev, orders: true, bag: true }));
       setCheckoutOpen(false);
       showToast(`Order ${data.order.number} placed!`);
       setTab("orders");
-      await loadOrders();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not place order.");
     } finally {
@@ -231,6 +281,23 @@ export default function UserDashboard({
       await loadCart();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not add.");
+    }
+  }
+
+  async function toggleListingSold(p: PublicProduct) {
+    try {
+      const data = await api<{ product: PublicProduct }>(`/api/my/products/${p.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isSold: !p.isSold }),
+      });
+      setListings((prev) => ({
+        ...prev,
+        products: prev.products.map((x) => (x.id === p.id ? data.product : x)),
+      }));
+      showToast(data.product.isSold ? "Marked as sold." : "Relisted on the rack.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not update listing.");
     }
   }
 
@@ -308,6 +375,7 @@ export default function UserDashboard({
               ["orders", "My orders", Package],
               ["bag", "My bag", ShoppingBag],
               ["saved", "Saved finds", Heart],
+              ["listings", "My listings", Sparkles],
               ["profile", "Profile", User],
             ] as const
           ).map(([key, label, Icon]) => (
@@ -315,6 +383,9 @@ export default function UserDashboard({
               className={`dash-side-btn${tab === key ? " is-active" : ""}`} onClick={() => { setTab(key); setCheckoutOpen(false); setError(""); }}>
               <Icon size={15} strokeWidth={1.6} /> {label}
               {key === "bag" && cart.length > 0 && <span className="dash-side-count">{cart.length}</span>}
+              {key === "listings" && listings.products.length + listings.looks.length > 0 && (
+                <span className="dash-side-count">{listings.products.length + listings.looks.length}</span>
+              )}
             </button>
           ))}
         </aside>
@@ -325,14 +396,32 @@ export default function UserDashboard({
               {tab === "orders" && "My orders"}
               {tab === "bag" && "My bag"}
               {tab === "saved" && "Saved finds"}
+              {tab === "listings" && "My listings"}
               {tab === "profile" && "Profile & security"}
             </h1>
             <div className="dash-main-actions">
-              <button type="button" className="btn-secondary" onClick={() => load(tab)} aria-label="Refresh">
-                <RefreshCw size={14} className={loading ? "spin" : ""} />
-              </button>
+              {tab === "listings" && (
+                <>
+                  <Link className="btn-secondary" href="/?upload=piece"><Plus size={14} /> List a piece</Link>
+                  <Link className="btn-secondary" href="/?upload=look"><Sparkles size={14} /> Add a look</Link>
+                </>
+              )}
+              {tab !== "profile" && (
+                <button type="button" className="btn-secondary" onClick={() => void load(tab, true)} aria-label="Refresh">
+                  <RefreshCw size={14} className={loading ? "spin" : ""} />
+                </button>
+              )}
             </div>
           </div>
+
+          {loading && !loaded[tab] ? (
+            <div className="dash-skeleton" aria-label="Loading data">
+              <div className="dash-skeleton-bar" />
+              <div className="dash-skeleton-rows">
+                {[0, 1, 2].map((i) => <div className="dash-skeleton-row" key={i} />)}
+              </div>
+            </div>
+          ) : null}
 
           {/* Orders */}
           {tab === "orders" && (
@@ -482,6 +571,65 @@ export default function UserDashboard({
                   </article>
                 ))}
               </div>
+            )
+          )}
+
+          {/* My listings */}
+          {tab === "listings" && (
+            listings.products.length === 0 && listings.looks.length === 0 ? (
+              <div className="dash-empty-card">
+                <Sparkles size={26} strokeWidth={1.3} />
+                <h3>You haven&apos;t listed anything yet.</h3>
+                <p>Your account is ready — list a thrifted piece or post a style look to share it on the shop.</p>
+                <div className="dash-empty-actions">
+                  <Link className="btn-primary" href="/?upload=piece">List a piece <ArrowRight size={15} /></Link>
+                  <Link className="btn-secondary" href="/?upload=look">Add a style look <Sparkles size={14} /></Link>
+                </div>
+              </div>
+            ) : (
+              <>
+                {listings.products.length > 0 && (
+                  <>
+                    <h2 className="dash-section-title">Your pieces ({listings.products.length})</h2>
+                    <div className="dash-table-wrap">
+                      <table className="dash-table">
+                        <thead><tr><th></th><th>Piece</th><th>Price</th><th>Status</th><th>Action</th></tr></thead>
+                        <tbody>
+                          {listings.products.map((p) => (
+                            <tr key={p.id}>
+                              <td><img className="dash-thumb" src={p.imageUrl} alt="" /></td>
+                              <td><b>{p.name}</b><small className="dash-cell-sub">Size {p.size} · {p.condition}</small></td>
+                              <td>{formatPrice(p.priceCents, false)}</td>
+                              <td>{p.isSold ? <span className="status-chip status-cancelled">sold</span> : <span className="flag-chip is-live">live</span>}</td>
+                              <td><button type="button" className="btn-secondary" onClick={() => toggleListingSold(p)}>
+                                {p.isSold ? <RefreshCw size={13} /> : <Check size={13} />} {p.isSold ? "Relist" : "Mark sold"}
+                              </button></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+                {listings.looks.length > 0 && (
+                  <>
+                    <h2 className="dash-section-title">Your style looks ({listings.looks.length})</h2>
+                    <div className="account-saved-grid">
+                      {listings.looks.map((l) => (
+                        <article key={l.id} className="account-saved-card">
+                          <a href={`/?look=${encodeURIComponent(l.slug)}`} className="account-saved-img">
+                            <img src={l.imageUrl} alt={l.name} />
+                          </a>
+                          <div className="account-saved-meta">
+                            <a href={`/?look=${encodeURIComponent(l.slug)}`}><b>{l.name}</b></a>
+                            <small>{l.lookType} · {l.pins.length} {l.pins.length === 1 ? "piece" : "pieces"} tagged</small>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
             )
           )}
 

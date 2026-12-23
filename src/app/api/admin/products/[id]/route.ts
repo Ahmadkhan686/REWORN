@@ -2,6 +2,7 @@ import { getDb } from "@/db";
 import type { LookDoc, ProductDoc } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin-guard";
 import { serverConfig } from "@/lib/config";
+import { appendProductPhotos } from "@/lib/product-images";
 import { parsePins, toPublicProduct } from "@/lib/store";
 import { errorResponse, fail, v } from "@/lib/validation";
 
@@ -49,20 +50,24 @@ export async function PATCH(request: Request, { params }: Ctx) {
       patch.imageMime = image.type;
       patch.imageUrl = null;
     }
-    const secondary = v.imageFile(form.get("secondaryImage"), mb);
-    if (secondary) {
-      patch.secondaryImageData = Buffer.from(await secondary.arrayBuffer()).toString("base64");
-      patch.secondaryImageMime = secondary.type;
-      patch.secondaryImageUrl = null;
-    }
-    if (v.bool(form.get("removeSecondary"))) {
-      patch.secondaryImageData = null;
-      patch.secondaryImageMime = null;
-      patch.secondaryImageUrl = null;
+
+    const db = await getDb();
+    if (
+      form.has("photos") ||
+      form.has("secondaryImage") ||
+      form.has("removeSecondary") ||
+      form.has("clearExtraPhotos")
+    ) {
+      const existing = await db.collection<ProductDoc>("products").findOne(
+        { id },
+        { projection: { secondaryImageUrl: 1, secondaryImageData: 1, secondaryImageMime: 1, extraImages: 1 } },
+      );
+      if (existing) {
+        Object.assign(patch, await appendProductPhotos(form, existing, mb));
+      }
     }
 
     if (Object.keys(patch).length === 0) fail(400, "Nothing to update.");
-    const db = await getDb();
     const updated = await db
       .collection<ProductDoc>("products")
       .findOneAndUpdate({ id }, { $set: patch }, { returnDocument: "after" });

@@ -12,12 +12,11 @@ type Props = { searchParams: Promise<{ next?: string }> };
 
 export default async function LoginPage({ searchParams }: Props) {
   const [session, params] = await Promise.all([getSessionUser(), searchParams]);
-  if (session) redirect(session.role === "admin" ? "/admin" : "/account");
-
   const nextPath =
     params.next && params.next.startsWith("/") && !params.next.startsWith("//")
       ? params.next
       : null;
+  if (session) redirect(nextPath ?? (session.role === "admin" ? "/admin" : "/account"));
 
   return (
     <AuthForm

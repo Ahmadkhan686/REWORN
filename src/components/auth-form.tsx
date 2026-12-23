@@ -86,7 +86,7 @@ export default function AuthForm({
         <p className="auth-sub">
           {mode === "login"
             ? "Sign in to track orders, sync your bag across devices, and manage the shop."
-            : "Track your claims, keep a synced bag and saved finds across devices."}
+            : "List thrifted pieces, post style looks, track orders, and sync your bag across devices."}
         </p>
 
         <div className="auth-tabs" role="tablist">

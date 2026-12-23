@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { getDb, nextId } from "@/db";
 import type { ProductDoc } from "@/db/schema";
+import { getSessionUser } from "@/lib/auth";
 import { slugify } from "@/lib/catalog";
 import { serverConfig } from "@/lib/config";
+import { MAX_EXTRA_PHOTOS, readProductPhotos } from "@/lib/product-images";
 import { getStoreData, toPublicProduct } from "@/lib/store";
 import { errorResponse, fail, v } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 export async function GET() {
   try {
@@ -22,10 +22,13 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const session = await getSessionUser();
+    if (!session) fail(401, "Create an account and sign in before listing a piece.");
+
     const mb = serverConfig.maxImageMb;
     const contentLength = Number(request.headers.get("content-length") || 0);
-    if (contentLength > mb * 1024 * 1024 * 2 + 250_000) {
-      fail(413, `Each photo must be under ${mb} MB.`);
+    if (contentLength > mb * 1024 * 1024 * (MAX_EXTRA_PHOTOS + 1) + 250_000) {
+      fail(413, `Each photo must be under ${mb} MB (up to ${MAX_EXTRA_PHOTOS + 1} photos).`);
     }
 
     const form = await request.formData();
@@ -46,12 +49,10 @@ export async function POST(request: Request) {
     const isFeatured = v.bool(form.get("isFeatured"));
     const description = v.string(form.get("description"), "Description", { min: 12, max: 1000 });
     const contactEmail =
-      v.optionalEmail(form.get("contactEmail")) ?? serverConfig.contactEmail;
-    const instagramHandle = v.handle(form.get("instagramHandle")) ?? serverConfig.instagram;
+      v.optionalEmail(form.get("contactEmail")) ?? session.email ?? serverConfig.contactEmail;
+    const instagramHandle = v.handle(form.get("instagramHandle")) ?? session.handle;
 
-    const image = v.requireImage(form.get("image"), mb);
-    const secondary = v.imageFile(form.get("secondaryImage"), mb);
-    if (!ALLOWED_IMAGE_TYPES.includes(image.type)) fail(400, "Photos must be JPG, PNG, or WebP.");
+    const photos = await readProductPhotos(form, mb);
 
     const db = await getDb();
     const doc: ProductDoc = {
@@ -73,13 +74,13 @@ export async function POST(request: Request) {
       tag: "New",
       description,
       imageUrl: null,
-      imageData: Buffer.from(await image.arrayBuffer()).toString("base64"),
-      imageMime: image.type,
+      imageData: photos.primary.data,
+      imageMime: photos.primary.mime,
       secondaryImageUrl: null,
-      secondaryImageData: secondary
-        ? Buffer.from(await secondary.arrayBuffer()).toString("base64")
-        : null,
-      secondaryImageMime: secondary?.type ?? null,
+      secondaryImageData: photos.secondary?.data ?? null,
+      secondaryImageMime: photos.secondary?.mime ?? null,
+      extraImages: photos.extraImages,
+      userId: session.id,
       contactEmail,
       instagramHandle,
       manageToken: randomBytes(24).toString("hex"),

@@ -21,6 +21,7 @@ import {
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type DragEvent,
@@ -57,9 +58,11 @@ type Props = {
   onViewLook: (look: PublicLook) => void;
   onOpenFitBuilder: (seed?: PublicProduct) => void;
   onToast: (msg: string) => void;
+  signedInEmail?: string | null;
 };
 
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_EXTRA_PHOTOS = 5;
 const DEFAULT_PIN_SPOTS = [
   { x: 50, y: 32 },
   { x: 54, y: 60 },
@@ -80,6 +83,7 @@ export default function UploadModal({
   onViewLook,
   onOpenFitBuilder,
   onToast,
+  signedInEmail,
 }: Props) {
   const [tab, setTab] = useState<UploadTab>(initialTab);
   const maxBytes = maxImageMb * 1024 * 1024;
@@ -91,8 +95,8 @@ export default function UploadModal({
   const [pieceCutout, setPieceCutout] = useState(false);
   const [pieceBgBusy, setPieceBgBusy] = useState(false);
   const [pieceBgNote, setPieceBgNote] = useState("");
-  const [secondFile, setSecondFile] = useState<File | null>(null);
-  const [secondPreview, setSecondPreview] = useState<string | null>(null);
+  const [extraPhotos, setExtraPhotos] = useState<{ file: File; preview: string }[]>([]);
+  const extraPreviewsRef = useRef<string[]>([]);
   const [photoStyle, setPhotoStyle] = useState<PhotoStyle>("Flat-lay");
   const [pieceCategory, setPieceCategory] = useState("");
   const [pieceFeatured, setPieceFeatured] = useState(true);
@@ -110,6 +114,7 @@ export default function UploadModal({
   const [lookPreview, setLookPreview] = useState<string | null>(null);
   const [lookBgBusy, setLookBgBusy] = useState(false);
   const [lookBgNote, setLookBgNote] = useState("");
+  const [lookType, setLookType] = useState<"tryon" | "flatlay" | "model">("tryon");
   const [lookName, setLookName] = useState("");
   const [lookStyledWith, setLookStyledWith] = useState("");
   const [lookModelNote, setLookModelNote] = useState("");
@@ -148,10 +153,14 @@ export default function UploadModal({
   }, [piecePreview]);
 
   useEffect(() => {
+    extraPreviewsRef.current = extraPhotos.map((p) => p.preview);
+  }, [extraPhotos]);
+
+  useEffect(() => {
     return () => {
-      if (secondPreview) URL.revokeObjectURL(secondPreview);
+      extraPreviewsRef.current.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [secondPreview]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -169,14 +178,17 @@ export default function UploadModal({
 
   if (!open) return null;
 
-  function pickFile(file: File | undefined, kind: "piece" | "second" | "look") {
-    if (!file) return;
+  function validPhoto(file: File, onError: (msg: string) => void) {
     if (!ALLOWED_TYPES.includes(file.type) || file.size > maxBytes) {
-      const msg = `Please choose a JPG, PNG, or WebP image under ${maxImageMb} MB.`;
-      if (kind === "look") setLookError(msg);
-      else setPieceError(msg);
-      return;
+      onError(`Please choose a JPG, PNG, or WebP image under ${maxImageMb} MB.`);
+      return false;
     }
+    return true;
+  }
+
+  function pickFile(file: File | undefined, kind: "piece" | "look") {
+    if (!file) return;
+    if (!validPhoto(file, kind === "look" ? setLookError : setPieceError)) return;
     const url = URL.createObjectURL(file);
     if (kind === "piece") {
       setPieceError("");
@@ -185,10 +197,6 @@ export default function UploadModal({
       setPieceOrigFile(file);
       setPiecePreview(url);
       setPieceCutout(false);
-    } else if (kind === "second") {
-      setPieceError("");
-      setSecondFile(file);
-      setSecondPreview(url);
     } else {
       setLookError("");
       setLookBgNote("");
@@ -197,6 +205,28 @@ export default function UploadModal({
       setLookPreview(url);
       setLookCutout(false);
     }
+  }
+
+  function pickExtraFiles(files: FileList | File[] | null | undefined) {
+    if (!files || files.length === 0) return;
+    const added: { file: File; preview: string }[] = [];
+    let error = "";
+    for (const file of Array.from(files)) {
+      if (extraPhotos.length + added.length >= MAX_EXTRA_PHOTOS) {
+        error = `You can add up to ${MAX_EXTRA_PHOTOS + 1} photos per piece.`;
+        break;
+      }
+      if (!validPhoto(file, (m) => { error = m; })) continue;
+      added.push({ file, preview: URL.createObjectURL(file) });
+    }
+    setPieceError(error);
+    if (added.length) setExtraPhotos((prev) => [...prev, ...added].slice(0, MAX_EXTRA_PHOTOS));
+  }
+
+  function removeExtraPhoto(index: number) {
+    const removed = extraPhotos[index];
+    if (removed) URL.revokeObjectURL(removed.preview);
+    setExtraPhotos((prev) => prev.filter((_, i) => i !== index));
   }
 
   async function handleCleanBg(kind: "piece" | "look") {
@@ -265,8 +295,8 @@ export default function UploadModal({
     setPiecePreview(null);
     setPieceCutout(false);
     setPieceBgNote("");
-    setSecondFile(null);
-    setSecondPreview(null);
+    extraPhotos.forEach((p) => URL.revokeObjectURL(p.preview));
+    setExtraPhotos([]);
     setPhotoStyle("Flat-lay");
     setPieceCategory("");
     setPieceFeatured(true);
@@ -280,6 +310,7 @@ export default function UploadModal({
     setLookOrigFile(null);
     setLookPreview(null);
     setLookBgNote("");
+    setLookType("tryon");
     setLookName("");
     setLookStyledWith("");
     setLookModelNote("");
@@ -301,9 +332,13 @@ export default function UploadModal({
     try {
       const form = new FormData(e.currentTarget);
       form.set("image", pieceFile);
-      if (secondFile) form.set("secondaryImage", secondFile);
-      else form.delete("secondaryImage");
+      form.delete("secondaryImage");
+      form.delete("photos");
+      extraPhotos.forEach((p) => form.append("photos", p.file));
       form.set("photoStyle", photoStyle);
+      if (!String(form.get("contactEmail") || "").trim() && signedInEmail) {
+        form.set("contactEmail", signedInEmail);
+      }
       form.set("isCutout", String(pieceCutout));
       form.set("isFeatured", String(pieceFeatured));
       const email = String(form.get("contactEmail") || "").trim();
@@ -369,8 +404,8 @@ export default function UploadModal({
       setLookError("Upload a try-on or outfit photo first (or use the Flat-Lay Fit Builder).");
       return;
     }
-    if (lookPins.length < 1) {
-      setLookError("Tag at least 1 piece that is for sale in this photo.");
+    if (lookPins.length > 4) {
+      setLookError("Each look holds up to 4 pinned pieces.");
       return;
     }
     setLookError("");
@@ -378,7 +413,7 @@ export default function UploadModal({
     try {
       const form = new FormData();
       form.set("name", lookName.trim());
-      form.set("lookType", "tryon");
+      form.set("lookType", lookType);
       form.set("styledWith", lookStyledWith.trim());
       form.set("modelNote", lookModelNote.trim());
       form.set("stylingNote", lookStylingNote.trim());
@@ -387,7 +422,9 @@ export default function UploadModal({
         lookStylingNote.trim() ||
           (lookPins.length === 1
             ? "Solo 1-of-1 piece styled on body."
-            : `${lookPins.length} thrifted pieces styled together.`),
+            : lookPins.length > 1
+              ? `${lookPins.length} thrifted pieces styled together.`
+              : "A styled thrift look from the REWORN. archive."),
       );
       form.set("isCutout", String(lookCutout));
       form.set("pins", JSON.stringify(lookPins));
@@ -453,7 +490,7 @@ export default function UploadModal({
             className={tab === "look" ? "is-active" : ""}
             onClick={() => setTab("look")}
           >
-            Post a try-on / look
+            Add a style look
           </button>
         </div>
 
@@ -575,8 +612,14 @@ export default function UploadModal({
                 <h2 id="upload-modal-title">List a thrifted piece.</h2>
                 <p>
                   Upload just one shirt, hoodie, pair of jeans, jacket, or shoes — flat-lay, on a
-                  hanger, mannequin, or quick try-on.
+                  hanger, mannequin, or quick try-on. Add up to {MAX_EXTRA_PHOTOS + 1} photos so
+                  buyers see every angle.
                 </p>
+                {signedInEmail && (
+                  <p className="upload-account-note">
+                    Listing from your account <strong>{signedInEmail}</strong>
+                  </p>
+                )}
               </div>
 
               <form key={pieceFormKey} className="upload-grid" onSubmit={handlePieceSubmit}>
@@ -647,37 +690,43 @@ export default function UploadModal({
                   )}
                   {pieceBgNote && <p className="bg-tool-note">{pieceBgNote}</p>}
 
-                  {/* Optional 2nd photo: back, tag, flaw, or on-body try-on */}
-                  <div className="second-photo-row">
-                    {secondPreview ? (
-                      <div className="second-photo-thumb">
-                        <img src={secondPreview} alt="Second photo preview" />
-                        <div>
-                          <strong>2nd photo added</strong>
-                          <small>Try-on, back, or detail view</small>
+                  {/* Additional photos: back, tag, flaw, or on-body try-on */}
+                  <div className="extra-photos">
+                    <div className="extra-photos-head">
+                      <span>More photos ({extraPhotos.length + 1}/{MAX_EXTRA_PHOTOS + 1})</span>
+                      <small>Back, tag, detail, or try-on</small>
+                    </div>
+                    <div className="extra-photo-grid">
+                      {extraPhotos.map((item, idx) => (
+                        <div className="extra-photo-thumb" key={item.preview}>
+                          <img src={item.preview} alt={`Photo ${idx + 2} preview`} />
+                          <span>Photo {idx + 2}</span>
+                          <button
+                            type="button"
+                            aria-label={`Remove photo ${idx + 2}`}
+                            onClick={() => removeExtraPhoto(idx)}
+                          >
+                            <X size={13} />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          aria-label="Remove second photo"
-                          onClick={() => {
-                            setSecondFile(null);
-                            setSecondPreview(null);
-                          }}
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                    ) : (
-                      <label className="second-photo-add">
-                        <Plus size={14} />
-                        <span>Add 2nd photo (optional: try-on, back, or tag)</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          onChange={(e) => pickFile(e.target.files?.[0], "second")}
-                        />
-                      </label>
-                    )}
+                      ))}
+                      {extraPhotos.length < MAX_EXTRA_PHOTOS && (
+                        <label className="extra-photo-add">
+                          <Plus size={16} />
+                          <span>Add photos</span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/jpeg,image/png,image/webp"
+                            aria-label="Add more photos of your piece"
+                            onChange={(e) => {
+                              pickExtraFiles(e.target.files);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
                   </div>
 
                   <div className="field">
@@ -911,7 +960,7 @@ export default function UploadModal({
             <span className="success-badge">
               <Check size={26} strokeWidth={1.6} />
             </span>
-            <span className="ui-kicker">ADDED TO STYLED LOOKS</span>
+            <span className="ui-kicker">ADDED TO STYLE LOOKS</span>
             <h2 id="upload-modal-title">{lookSuccess.name} is on stage.</h2>
             <p>
               Published with {lookSuccess.pins.length} pinned{" "}
@@ -953,12 +1002,18 @@ export default function UploadModal({
           <>
             <div className="upload-head upload-head--split">
               <div>
-                <span className="ui-kicker">1 TO 4 PIECES · FULL PAIR NOT NEEDED</span>
-                <h2 id="upload-modal-title">Post a try-on or styled look.</h2>
+                <span className="ui-kicker">STYLE LOOKS · PIN 0–4 PIECES</span>
+                <h2 id="upload-modal-title">Add a style look.</h2>
                 <p>
-                  Only have the shirt or jeans? Wear your own basics, tag{" "}
-                  <strong>only what&apos;s for sale</strong>, and list the rest as model&apos;s own.
+                  Post a try-on, flat-lay, or editorial look. Tag{" "}
+                  <strong>only what&apos;s for sale</strong> (optional), and list the rest as
+                  model&apos;s own.
                 </p>
+                {signedInEmail && (
+                  <p className="upload-account-note">
+                    Publishing from your account <strong>{signedInEmail}</strong>
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -968,7 +1023,7 @@ export default function UploadModal({
                   onOpenFitBuilder();
                 }}
               >
-                <Layers size={14} /> No model? Build flat-lay
+                <Layers size={14} /> Build a flat-lay board
               </button>
             </div>
 
@@ -1074,6 +1129,20 @@ export default function UploadModal({
               <div className="upload-fields">
                 <div className="field-row">
                   <label className="field">
+                    <span>Look style</span>
+                    <span className="select-wrap">
+                      <select
+                        value={lookType}
+                        onChange={(e) => setLookType(e.target.value as typeof lookType)}
+                      >
+                        <option value="tryon">Try-on / mirror</option>
+                        <option value="flatlay">Flat-lay board</option>
+                        <option value="model">Editorial / styled</option>
+                      </select>
+                      <ChevronDown size={14} />
+                    </span>
+                  </label>
+                  <label className="field">
                     <span>Look name *</span>
                     <input
                       type="text"
@@ -1085,17 +1154,18 @@ export default function UploadModal({
                       maxLength={60}
                     />
                   </label>
-                  <label className="field">
-                    <span>Model / fit note</span>
-                    <input
-                      type="text"
-                      value={lookModelNote}
-                      onChange={(e) => setLookModelNote(e.target.value)}
-                      placeholder='e.g. 5&apos;8" · Wearing tagged L'
-                      maxLength={120}
-                    />
-                  </label>
                 </div>
+
+                <label className="field">
+                  <span>Model / fit note</span>
+                  <input
+                    type="text"
+                    value={lookModelNote}
+                    onChange={(e) => setLookModelNote(e.target.value)}
+                    placeholder='e.g. 5&apos;8" · Wearing tagged L'
+                    maxLength={120}
+                  />
+                </label>
 
                 <label className="field">
                   <span>Not for sale / styled with (keeps photo honest)</span>
@@ -1121,13 +1191,13 @@ export default function UploadModal({
 
                 <div className="field">
                   <span>
-                    Pieces for sale in this photo ({lookPins.length}/4) *{" "}
+                    Pieces for sale in this photo ({lookPins.length}/4) (optional){" "}
                     <em className="field-note">
                       {lookPins.length === 1
                         ? "— solo piece drop"
                         : lookPins.length >= 2
                           ? "— bundle discount when paired"
-                          : "— 1 piece is plenty"}
+                          : "— optional, pin up to 4 pieces"}
                     </em>
                   </span>
                   {lookPins.length > 0 && (
@@ -1214,7 +1284,7 @@ export default function UploadModal({
                     </>
                   ) : (
                     <>
-                      Publish to Styled Looks <ArrowUpRight size={17} />
+                      Publish style look <ArrowUpRight size={17} />
                     </>
                   )}
                 </button>

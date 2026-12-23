@@ -74,7 +74,7 @@ export function ProductDetailModal({
   onToast: (msg: string) => void;
 }) {
   const [fulfillment, setFulfillment] = useState<FulfillmentOption>("Ship it");
-  const [photoTab, setPhotoTab] = useState<"main" | "second" | "look">("main");
+  const [photoTab, setPhotoTab] = useState<string>("main");
 
   useEffect(() => {
     // Reset the per-product claim form when a different product is inspected.
@@ -95,22 +95,17 @@ export function ProductDetailModal({
     CONDITION_GUIDE[product.condition as (typeof CONDITIONS)[number]] ??
     "Inspected and described honestly.";
 
-  const views: { key: "main" | "second" | "look"; label: string; src: string; contain: boolean }[] = [
-    {
-      key: "main",
-      label: product.photoStyle || "Piece",
-      src: product.imageUrl,
-      contain: product.isCutout,
-    },
-  ];
-  if (product.secondaryImageUrl) {
-    views.push({
-      key: "second",
-      label: "Photo 2",
-      src: product.secondaryImageUrl,
-      contain: false,
-    });
-  }
+  const photos = product.imageUrls?.length
+    ? product.imageUrls
+    : [product.imageUrl, ...(product.secondaryImageUrl ? [product.secondaryImageUrl] : [])];
+  const views: { key: string; label: string; src: string; contain: boolean }[] = photos.map(
+    (src, idx) => ({
+      key: idx === 0 ? "main" : `photo-${idx + 1}`,
+      label: idx === 0 ? product.photoStyle || "Piece" : `Photo ${idx + 1}`,
+      src,
+      contain: idx === 0 && product.isCutout,
+    }),
+  );
   if (featuredLook) {
     views.push({
       key: "look",

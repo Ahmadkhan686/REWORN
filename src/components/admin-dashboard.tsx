@@ -23,14 +23,16 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import type { SessionUser } from "@/lib/auth";
 import {
   CATEGORIES,
   CONDITIONS,
   ERAS,
+  LOOK_TYPES,
   PHOTO_STYLES,
   formatPrice,
+  type LookPin,
   type PublicLook,
   type PublicProduct,
 } from "@/lib/catalog";
@@ -74,13 +76,24 @@ function fmtDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+function ShowMore({ shown, total, onMore }: { shown: number; total: number; onMore: () => void }) {
+  if (shown >= total) return null;
+  return (
+    <button type="button" className="dash-show-more" onClick={onMore}>
+      Show more · {total - shown} remaining
+    </button>
+  );
+}
+
 export default function AdminDashboard({
   user,
   storeName,
+  maxImageMb = 5,
 }: {
   user: SessionUser;
   storeName: string;
   currency: string;
+  maxImageMb?: number;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("overview");
@@ -94,40 +107,70 @@ export default function AdminDashboard({
   const [loading, setLoading] = useState(false);
   const [expandedOrder, setExpandedOrder] = useState<number | null>(null);
   const [productModal, setProductModal] = useState<{ mode: "new" } | { mode: "edit"; product: PublicProduct } | null>(null);
-  const [lookModal, setLookModal] = useState<PublicLook | null>(null);
+  const [lookModal, setLookModal] = useState<{ mode: "new" } | { mode: "edit"; look: PublicLook } | null>(null);
   const [productQuery, setProductQuery] = useState("");
   const [orderFilter, setOrderFilter] = useState<string>("all");
+  const [rowLimit, setRowLimit] = useState(40);
+  const [loaded, setLoaded] = useState<Partial<Record<Tab, boolean>>>({});
+
+  const requestSeq = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const toastTimer = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(""), 2600);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(""), 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const invalidate = useCallback((...tabs: Tab[]) => {
+    setLoaded((prev) => {
+      const next = { ...prev };
+      for (const t of tabs) delete next[t];
+      return next;
+    });
   }, []);
 
   const load = useCallback(
-    async (which: Tab) => {
+    async (which: Tab, force = false) => {
+      if (!force && loaded[which]) return;
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const seq = ++requestSeq.current;
       setLoading(true);
       try {
-        if (which === "overview") setOverview(await api<Overview>("/api/admin/overview"));
-        if (which === "orders") setOrders((await api<{ orders: OrderRecord[] }>("/api/admin/orders")).orders);
-        if (which === "products") setProducts((await api<{ products: PublicProduct[] }>("/api/admin/products")).products);
-        if (which === "looks") setLooks((await api<{ looks: PublicLook[] }>("/api/admin/looks")).looks);
-        if (which === "subscribers") setSubs((await api<{ subscribers: Subscriber[] }>("/api/admin/subscribers")).subscribers);
-        if (which === "users") setUsers((await api<{ users: AdminUser[] }>("/api/admin/users")).users);
+        const init: RequestInit = { signal: ctrl.signal };
+        if (which === "overview") setOverview(await api<Overview>("/api/admin/overview", init));
+        if (which === "orders") setOrders((await api<{ orders: OrderRecord[] }>("/api/admin/orders", init)).orders);
+        if (which === "products") setProducts((await api<{ products: PublicProduct[] }>("/api/admin/products", init)).products);
+        if (which === "looks") setLooks((await api<{ looks: PublicLook[] }>("/api/admin/looks", init)).looks);
+        if (which === "subscribers") setSubs((await api<{ subscribers: Subscriber[] }>("/api/admin/subscribers", init)).subscribers);
+        if (which === "users") setUsers((await api<{ users: AdminUser[] }>("/api/admin/users", init)).users);
+        if (seq === requestSeq.current) setLoaded((prev) => ({ ...prev, [which]: true }));
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Could not load data.");
+        if (!ctrl.signal.aborted) showToast(err instanceof Error ? err.message : "Could not load data.");
       } finally {
-        setLoading(false);
+        if (seq === requestSeq.current) setLoading(false);
       }
     },
-    [showToast],
+    [showToast, loaded],
   );
 
   useEffect(() => {
-    // Switching tabs is an intentional external-data sync; the async loader
-    // owns its own loading flags rather than deriving state during render.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load(tab);
-  }, [tab, load]);
+    if (loaded[tab]) return;
+    const id = window.setTimeout(() => {
+      void load(tab);
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [tab, load, loaded]);
 
   const filteredProducts = useMemo(() => {
     const q = productQuery.trim().toLowerCase();
@@ -156,6 +199,7 @@ export default function AdminDashboard({
         body: JSON.stringify({ status }),
       });
       setOrders((prev) => prev.map((o) => (o.id === order.id ? data.order : o)));
+      invalidate("overview");
       showToast(`${order.number} → ${status}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Update failed.");
@@ -181,6 +225,7 @@ export default function AdminDashboard({
     try {
       await api(`/api/admin/orders/${order.id}`, { method: "DELETE" });
       setOrders((prev) => prev.filter((o) => o.id !== order.id));
+      invalidate("overview");
       showToast("Order deleted.");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Delete failed.");
@@ -196,6 +241,7 @@ export default function AdminDashboard({
         body: fd,
       });
       setProducts((prev) => prev.map((x) => (x.id === p.id ? data.product : x)));
+      invalidate("overview");
       showToast("Product updated.");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Update failed.");
@@ -207,6 +253,7 @@ export default function AdminDashboard({
     try {
       await api(`/api/admin/products/${p.id}`, { method: "DELETE" });
       setProducts((prev) => prev.filter((x) => x.id !== p.id));
+      invalidate("overview");
       showToast("Product deleted.");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Delete failed.");
@@ -218,6 +265,7 @@ export default function AdminDashboard({
     try {
       await api(`/api/admin/looks/${l.id}`, { method: "DELETE" });
       setLooks((prev) => prev.filter((x) => x.id !== l.id));
+      invalidate("overview");
       showToast("Look removed.");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Delete failed.");
@@ -284,7 +332,10 @@ export default function AdminDashboard({
               role="tab"
               aria-selected={tab === key}
               className={`dash-side-btn${tab === key ? " is-active" : ""}`}
-              onClick={() => setTab(key)}
+              onClick={() => {
+                if (key !== tab) setRowLimit(40);
+                setTab(key);
+              }}
             >
               <Icon size={15} strokeWidth={1.6} /> {label}
               {key === "orders" && overview?.orders.byStatus.pending ? (
@@ -310,19 +361,29 @@ export default function AdminDashboard({
                   <Plus size={15} /> Add product
                 </button>
               )}
+              {tab === "looks" && (
+                <button type="button" className="btn-primary" onClick={() => setLookModal({ mode: "new" })}>
+                  <Plus size={15} /> Add look
+                </button>
+              )}
               {tab === "subscribers" && subs.length > 0 && (
                 <button type="button" className="btn-secondary" onClick={copySubsCsv}>
                   <Copy size={14} /> Copy CSV
                 </button>
               )}
-              <button type="button" className="btn-secondary" onClick={() => load(tab)} aria-label="Refresh">
+              <button type="button" className="btn-secondary" onClick={() => void load(tab, true)} aria-label="Refresh">
                 <RefreshCw size={14} className={loading ? "spin" : ""} />
               </button>
             </div>
           </div>
 
-          {loading && !overview && tab === "overview" ? (
-            <div className="dash-loading"><Loader2 size={20} className="spin" /> Loading…</div>
+          {loading && !loaded[tab] ? (
+            <div className="dash-skeleton" aria-label="Loading data">
+              <div className="dash-skeleton-bar" />
+              <div className="dash-skeleton-rows">
+                {[0, 1, 2, 3, 4].map((i) => <div className="dash-skeleton-row" key={i} />)}
+              </div>
+            </div>
           ) : null}
 
           {/* ── Overview ── */}
@@ -398,7 +459,7 @@ export default function AdminDashboard({
                 <p className="dash-empty">No {orderFilter === "all" ? "" : orderFilter + " "}orders.</p>
               ) : (
                 <div className="order-admin-list">
-                  {filteredOrders.map((o) => (
+                  {filteredOrders.slice(0, rowLimit).map((o) => (
                     <div key={o.id} className={`order-admin-card${expandedOrder === o.id ? " is-open" : ""}`}>
                       <button type="button" className="order-admin-head" onClick={() => setExpandedOrder(expandedOrder === o.id ? null : o.id)} aria-expanded={expandedOrder === o.id}>
                         <span className="order-admin-num"><b>{o.number}</b><small>{fmtDate(o.createdAt)}</small></span>
@@ -467,6 +528,7 @@ export default function AdminDashboard({
                   ))}
                 </div>
               )}
+              <ShowMore shown={Math.min(rowLimit, filteredOrders.length)} total={filteredOrders.length} onMore={() => setRowLimit((n) => n + 40)} />
             </>
           )}
 
@@ -485,7 +547,7 @@ export default function AdminDashboard({
                 <table className="dash-table">
                   <thead><tr><th></th><th>Piece</th><th>Category</th><th>Price</th><th>Size</th><th>Flags</th><th>Actions</th></tr></thead>
                   <tbody>
-                    {filteredProducts.map((p) => (
+                    {filteredProducts.slice(0, rowLimit).map((p) => (
                       <tr key={p.id}>
                         <td><img className="dash-thumb" src={p.imageUrl} alt="" /></td>
                         <td><b>{p.name}</b><small className="dash-cell-sub">{p.condition}{p.era ? ` · ${p.era}` : ""}</small></td>
@@ -516,34 +578,38 @@ export default function AdminDashboard({
                   </tbody>
                 </table>
               </div>
+              <ShowMore shown={Math.min(rowLimit, filteredProducts.length)} total={filteredProducts.length} onMore={() => setRowLimit((n) => n + 40)} />
             </>
           )}
 
           {/* ── Looks ── */}
           {tab === "looks" && (
-            <div className="dash-table-wrap">
-              <table className="dash-table">
-                <thead><tr><th></th><th>Look</th><th>Type</th><th>Pins</th><th>Order</th><th>Actions</th></tr></thead>
-                <tbody>
-                  {looks.map((l) => (
-                    <tr key={l.id}>
-                      <td><img className="dash-thumb is-tall" src={l.imageUrl} alt="" /></td>
-                      <td><b>{l.name}</b><small className="dash-cell-sub">{l.description}</small></td>
-                      <td>{l.lookType}</td>
-                      <td>{l.pins.length}</td>
-                      <td>{l.sortOrder}</td>
-                      <td>
-                        <span className="row-actions">
-                          <button type="button" title="Edit" onClick={() => setLookModal(l)}><Pencil size={14} /></button>
-                          <button type="button" title="Delete" className="is-danger" onClick={() => deleteLook(l)}><Trash2 size={14} /></button>
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="dash-hint"><Sparkles size={13} /> New looks can also be published from the shop&apos;s Fit Builder or “Post a try-on”.</p>
-            </div>
+            <>
+              <div className="dash-table-wrap">
+                <table className="dash-table">
+                  <thead><tr><th></th><th>Look</th><th>Type</th><th>Pins</th><th>Order</th><th>Actions</th></tr></thead>
+                  <tbody>
+                    {looks.slice(0, rowLimit).map((l) => (
+                      <tr key={l.id}>
+                        <td><img className="dash-thumb is-tall" src={l.imageUrl} alt="" /></td>
+                        <td><b>{l.name}</b><small className="dash-cell-sub">{l.description}</small></td>
+                        <td>{l.lookType}</td>
+                        <td>{l.pins.length}</td>
+                        <td>{l.sortOrder}</td>
+                        <td>
+                          <span className="row-actions">
+                            <button type="button" title="Edit" onClick={() => setLookModal({ mode: "edit", look: l })}><Pencil size={14} /></button>
+                            <button type="button" title="Delete" className="is-danger" onClick={() => deleteLook(l)}><Trash2 size={14} /></button>
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <ShowMore shown={Math.min(rowLimit, looks.length)} total={looks.length} onMore={() => setRowLimit((n) => n + 40)} />
+              <p className="dash-hint"><Sparkles size={13} /> Add a style look here or publish one from the shop&apos;s Style looks / Fit Builder.</p>
+            </>
           )}
 
           {/* ── Subscribers ── */}
@@ -553,7 +619,7 @@ export default function AdminDashboard({
                 <table className="dash-table">
                   <thead><tr><th>Email</th><th>Interest</th><th>Joined</th><th></th></tr></thead>
                   <tbody>
-                    {subs.map((s) => (
+                    {subs.slice(0, rowLimit).map((s) => (
                       <tr key={s.id}>
                         <td><b>{s.email}</b></td>
                         <td>{s.interest}</td>
@@ -566,6 +632,7 @@ export default function AdminDashboard({
               </div>
             )
           )}
+          {tab === "subscribers" && <ShowMore shown={Math.min(rowLimit, subs.length)} total={subs.length} onMore={() => setRowLimit((n) => n + 40)} />}
 
           {/* ── Users ── */}
           {tab === "users" && (
@@ -573,7 +640,7 @@ export default function AdminDashboard({
               <table className="dash-table">
                 <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Orders</th><th>Joined</th></tr></thead>
                 <tbody>
-                  {users.map((u) => (
+                  {users.slice(0, rowLimit).map((u) => (
                     <tr key={u.id}>
                       <td><b>{u.name}</b>{u.handle && <small className="dash-cell-sub">{u.handle}</small>}</td>
                       <td>{u.email}</td>
@@ -586,6 +653,7 @@ export default function AdminDashboard({
               </table>
             </div>
           )}
+          {tab === "users" && <ShowMore shown={Math.min(rowLimit, users.length)} total={users.length} onMore={() => setRowLimit((n) => n + 40)} />}
         </main>
       </div>
 
@@ -593,9 +661,11 @@ export default function AdminDashboard({
         <ProductFormModal
           mode={productModal.mode}
           product={productModal.mode === "edit" ? productModal.product : null}
+          maxImageMb={maxImageMb}
           onClose={() => setProductModal(null)}
           onSaved={(p, isNew) => {
             setProducts((prev) => (isNew ? [p, ...prev] : prev.map((x) => (x.id === p.id ? p : x))));
+            invalidate("overview");
             setProductModal(null);
             showToast(isNew ? "Product published to the storefront." : "Product updated.");
           }}
@@ -604,12 +674,16 @@ export default function AdminDashboard({
 
       {lookModal && (
         <LookFormModal
-          look={lookModal}
+          mode={lookModal.mode}
+          look={lookModal.mode === "edit" ? lookModal.look : null}
+          products={products.length ? products : null}
+          maxImageMb={maxImageMb}
           onClose={() => setLookModal(null)}
-          onSaved={(l) => {
-            setLooks((prev) => prev.map((x) => (x.id === l.id ? l : x)));
+          onSaved={(l, isNew) => {
+            setLooks((prev) => (isNew ? [l, ...prev] : prev.map((x) => (x.id === l.id ? l : x))));
+            invalidate("overview");
             setLookModal(null);
-            showToast("Look updated.");
+            showToast(isNew ? "Style look added to the runway." : "Look updated.");
           }}
         />
       )}
@@ -620,20 +694,80 @@ export default function AdminDashboard({
 }
 
 /* ── Product create/edit modal ─────────────────────────────────────────── */
+const MAX_EXTRA_PHOTOS = 5;
+
 function ProductFormModal({
   mode,
   product,
+  maxImageMb = 8,
   onClose,
   onSaved,
 }: {
   mode: "new" | "edit";
   product: PublicProduct | null;
+  maxImageMb?: number;
   onClose: () => void;
   onSaved: (p: PublicProduct, isNew: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<string | null>(product?.imageUrl ?? null);
+  const [extraPhotos, setExtraPhotos] = useState<{ file: File; preview: string }[]>([]);
+  const [clearExtras, setClearExtras] = useState(false);
+  const urlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    urlsRef.current = extraPhotos.map((p) => p.preview);
+  }, [extraPhotos]);
+  useEffect(() => {
+    return () => urlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+  }, []);
+
+  function pickPrimary(file: File | undefined) {
+    if (!file) return;
+    if (file.type && !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Choose a JPG, PNG, or WebP photo.");
+      return;
+    }
+    if (file.size > maxImageMb * 1024 * 1024) {
+      setError(`Each photo must be under ${maxImageMb} MB.`);
+      return;
+    }
+    setError("");
+    setPreview(URL.createObjectURL(file));
+  }
+
+  function pickExtras(files: FileList | null) {
+    if (!files?.length) return;
+    const added: { file: File; preview: string }[] = [];
+    let msg = "";
+    for (const file of Array.from(files)) {
+      if (extraPhotos.length + added.length >= MAX_EXTRA_PHOTOS) {
+        msg = `Up to ${MAX_EXTRA_PHOTOS + 1} photos per piece.`;
+        break;
+      }
+      if (file.type && !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+        msg = "Choose JPG, PNG, or WebP photos.";
+        continue;
+      }
+      if (file.size > maxImageMb * 1024 * 1024) {
+        msg = `Each photo must be under ${maxImageMb} MB.`;
+        continue;
+      }
+      added.push({ file, preview: URL.createObjectURL(file) });
+    }
+    setError(msg);
+    if (added.length) {
+      setClearExtras(false);
+      setExtraPhotos((prev) => [...prev, ...added].slice(0, MAX_EXTRA_PHOTOS));
+    }
+  }
+
+  function removeExtra(index: number) {
+    const removed = extraPhotos[index];
+    if (removed) URL.revokeObjectURL(removed.preview);
+    setExtraPhotos((prev) => prev.filter((_, i) => i !== index));
+  }
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -642,10 +776,12 @@ function ProductFormModal({
     if (mode === "new" && !(fd.get("image") instanceof File && (fd.get("image") as File).size > 0)) {
       return setError("Add a primary photo.");
     }
-    const second = fd.get("secondaryImage");
-    if (second instanceof File && second.size === 0) fd.delete("secondaryImage");
+    fd.delete("secondaryImage");
+    fd.delete("photos");
     const img = fd.get("image");
     if (img instanceof File && img.size === 0) fd.delete("image");
+    extraPhotos.forEach((p) => fd.append("photos", p.file));
+    if (mode === "edit" && clearExtras) fd.set("clearExtraPhotos", "true");
     if (!fd.has("isFeatured")) fd.set("isFeatured", "false");
     if (!fd.has("isCutout")) fd.set("isCutout", "false");
     if (!fd.has("isSold")) fd.set("isSold", "false");
@@ -678,16 +814,43 @@ function ProductFormModal({
                 type="file"
                 name="image"
                 accept="image/jpeg,image/png,image/webp"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) setPreview(URL.createObjectURL(f));
-                }}
+                onChange={(e) => pickPrimary(e.target.files?.[0])}
               />
             </label>
-            <label className="admin-second-photo">
-              <Plus size={13} /> Second photo (optional)
-              <input type="file" name="secondaryImage" accept="image/jpeg,image/png,image/webp" />
-            </label>
+            <div className="admin-extra-photos">
+              <div className="admin-extra-head">
+                <span>Extra photos ({Math.min(extraPhotos.length + (mode === "edit" && product && !clearExtras ? Math.max(0, product.imageUrls.length - 1) : 0), MAX_EXTRA_PHOTOS)}/{MAX_EXTRA_PHOTOS})</span>
+              </div>
+              {mode === "edit" && product && product.imageUrls.length > 1 && !clearExtras && (
+                <div className="admin-existing-photos">
+                  {product.imageUrls.slice(1).map((url, idx) => (
+                    <img key={url} src={url} alt={`Existing photo ${idx + 2}`} title={`Photo ${idx + 2}`} />
+                  ))}
+                </div>
+              )}
+              <div className="admin-extra-grid">
+                {extraPhotos.map((item, idx) => (
+                  <div className="admin-extra-thumb" key={item.preview}>
+                    <img src={item.preview} alt={`New photo ${idx + 1}`} />
+                    <button type="button" aria-label={`Remove new photo ${idx + 1}`} onClick={() => removeExtra(idx)}><X size={12} /></button>
+                  </div>
+                ))}
+                {extraPhotos.length < MAX_EXTRA_PHOTOS && (
+                  <label className="admin-second-photo">
+                    <Plus size={13} /> Add photos
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => { pickExtras(e.target.files); e.target.value = ""; }}
+                    />
+                  </label>
+                )}
+              </div>
+              {mode === "edit" && product && product.imageUrls.length > 1 && (
+                <label className="check-row"><input type="checkbox" checked={clearExtras} onChange={(e) => setClearExtras(e.target.checked)} /><span>Remove existing extra photos</span></label>
+              )}
+            </div>
             <label className="check-row"><input type="checkbox" name="isFeatured" value="true" defaultChecked={product?.isFeatured ?? true} /><span>Feature on 3D Solo Stage</span></label>
             <label className="check-row"><input type="checkbox" name="isCutout" value="true" defaultChecked={product?.isCutout ?? false} /><span>Transparent cut-out image</span></label>
             {mode === "edit" && (
@@ -744,65 +907,198 @@ function ProductFormModal({
   );
 }
 
-/* ── Look edit modal ───────────────────────────────────────────────────── */
+/* ── Look create/edit modal ────────────────────────────────────────────── */
 function LookFormModal({
+  mode,
   look,
+  products,
+  maxImageMb = 5,
   onClose,
   onSaved,
 }: {
-  look: PublicLook;
+  mode: "new" | "edit";
+  look: PublicLook | null;
+  products: PublicProduct[] | null;
+  maxImageMb?: number;
   onClose: () => void;
-  onSaved: (l: PublicLook) => void;
+  onSaved: (l: PublicLook, isNew: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(look?.imageUrl ?? null);
+  const [catalog, setCatalog] = useState<PublicProduct[]>(products ?? []);
+  const [pins, setPins] = useState<LookPin[]>(look?.pins ?? []);
+  const [pinProductId, setPinProductId] = useState<number | "">("");
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (products) return;
+    const ctrl = new AbortController();
+    api<{ products: PublicProduct[] }>("/api/admin/products", { signal: ctrl.signal })
+      .then((d) => setCatalog(d.products))
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [products]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    };
+  }, []);
+
+  function pickImage(file: File | undefined) {
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > maxImageMb * 1024 * 1024) {
+      setError(`Choose a JPG, PNG, or WebP photo under ${maxImageMb} MB.`);
+      return;
+    }
+    setError("");
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    const url = URL.createObjectURL(file);
+    previewUrlRef.current = url;
+    setImageFile(file);
+    setPreview(url);
+  }
+
+  function placePin(e: MouseEvent<HTMLDivElement>) {
+    if (!pinProductId) {
+      setError("Pick a piece from the dropdown first, then click on the photo to place its tag.");
+      return;
+    }
+    if (pins.some((p) => p.productId === pinProductId)) {
+      setError("That piece is already tagged in this look.");
+      return;
+    }
+    if (pins.length >= 4) {
+      setError("Up to 4 pieces per look.");
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.min(92, Math.max(8, ((e.clientX - rect.left) / rect.width) * 100));
+    const y = Math.min(94, Math.max(8, ((e.clientY - rect.top) / rect.height) * 100));
+    setPins((prev) => [...prev, { productId: Number(pinProductId), x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) }]);
+    setPinProductId("");
+    setError("");
+  }
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    setBusy(true);
     setError("");
+    const fd = new FormData(e.currentTarget);
+    const fields = {
+      name: String(fd.get("name") || ""),
+      description: String(fd.get("description") || ""),
+      lookType: String(fd.get("lookType") || "model"),
+      styledWith: String(fd.get("styledWith") || ""),
+      modelNote: String(fd.get("modelNote") || ""),
+      stylingNote: String(fd.get("stylingNote") || ""),
+      sortOrder: Number(fd.get("sortOrder") || 0),
+      isCutout: fd.has("isCutout"),
+      pins: JSON.stringify(pins),
+    };
+
+    if (mode === "new") {
+      if (!imageFile) return setError("Add a look photo.");
+    }
+    if (mode === "new" || imageFile) {
+      fd.delete("image");
+      if (imageFile) fd.set("image", imageFile);
+      Object.entries(fields).forEach(([k, val]) => fd.set(k, String(val)));
+    }
+
+    const useForm = mode === "new" || Boolean(imageFile);
+    const init: RequestInit = useForm
+      ? { method: mode === "new" ? "POST" : "PATCH", body: fd }
+      : { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields) };
+
+    setBusy(true);
     try {
-      const data = await api<{ look: PublicLook }>(`/api/admin/looks/${look.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: String(fd.get("name") || ""),
-          description: String(fd.get("description") || ""),
-          styledWith: String(fd.get("styledWith") || ""),
-          modelNote: String(fd.get("modelNote") || ""),
-          stylingNote: String(fd.get("stylingNote") || ""),
-          sortOrder: Number(fd.get("sortOrder") || 0),
-        }),
-      });
-      onSaved(data.look);
+      const data = await api<{ look: PublicLook }>(
+        mode === "new" ? "/api/admin/looks" : `/api/admin/looks/${look!.id}`,
+        init,
+      );
+      onSaved(data.look, mode === "new");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save.");
       setBusy(false);
     }
   }
 
+  const pinName = (id: number) => catalog.find((p) => p.id === id)?.name ?? `#${id}`;
+
   return (
     <div className="ui-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <section className="ui-modal admin-form-modal is-narrow" role="dialog" aria-modal="true" aria-labelledby="lf-title">
+      <section className="ui-modal admin-form-modal" role="dialog" aria-modal="true" aria-labelledby="lf-title">
         <button className="ui-close" type="button" aria-label="Close" onClick={onClose}><X size={20} strokeWidth={1.5} /></button>
-        <span className="ui-kicker">EDIT LOOK · {look.pins.length} PINS</span>
-        <h2 id="lf-title">{look.name}</h2>
+        <span className="ui-kicker">{mode === "new" ? "NEW STYLE LOOK" : `EDIT LOOK · ${pins.length} PINS`}</span>
+        <h2 id="lf-title">{mode === "new" ? "Add a style look." : look!.name}</h2>
         <form className="admin-look-form" onSubmit={submit}>
-          <div className="field-row">
-            <label className="field"><span>Name *</span><input name="name" required minLength={2} maxLength={60} defaultValue={look.name} /></label>
-            <label className="field"><span>Stage order</span><input name="sortOrder" type="number" min="0" max="999" defaultValue={look.sortOrder} /></label>
+          <div className="admin-look-media">
+            <div className={`admin-look-preview${pinProductId ? " is-placing" : ""}`} onClick={placePin} title={pinProductId ? "Click to place the selected piece" : "Look preview"}>
+              {preview ? <img src={preview} alt="Look preview" /> : <span><Plus size={20} /> Look photo</span>}
+              {pins.map((pin) => (
+                <span key={pin.productId} className="admin-pin-dot" style={{ left: `${pin.x}%`, top: `${pin.y}%` }} title={pinName(pin.productId)}>
+                  {pinName(pin.productId)}
+                </span>
+              ))}
+            </div>
+            <label className="admin-second-photo">
+              <Plus size={13} /> {mode === "new" ? "Choose look photo *" : "Replace look photo"}
+              <input type="file" name="image" accept="image/jpeg,image/png,image/webp" onChange={(e) => pickImage(e.target.files?.[0])} />
+            </label>
+            <label className="check-row"><input type="checkbox" name="isCutout" value="true" defaultChecked={look?.isCutout ?? false} /><span>Transparent cut-out image</span></label>
           </div>
-          <label className="field"><span>Description *</span><input name="description" required minLength={2} maxLength={220} defaultValue={look.description} /></label>
-          <label className="field"><span>Not for sale / styled with</span><input name="styledWith" maxLength={200} defaultValue={look.styledWith ?? ""} /></label>
-          <div className="field-row">
-            <label className="field"><span>Model note</span><input name="modelNote" maxLength={120} defaultValue={look.modelNote ?? ""} /></label>
-            <label className="field"><span>Styling tip</span><input name="stylingNote" maxLength={240} defaultValue={look.stylingNote ?? ""} /></label>
+
+          <div className="admin-look-fields">
+            <div className="field-row">
+              <label className="field"><span>Look name *</span><input name="name" required minLength={2} maxLength={60} defaultValue={look?.name} placeholder="90s Workwear" /></label>
+              <label className="field"><span>Look style</span>
+                <span className="select-wrap"><select name="lookType" defaultValue={look?.lookType ?? "model"}>{LOOK_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}</select><ChevronDown size={14} /></span>
+              </label>
+            </div>
+            <div className="field-row">
+              <label className="field"><span>Stage order</span><input name="sortOrder" type="number" min="0" max="999" defaultValue={look?.sortOrder ?? 0} /></label>
+              <label className="field"><span>Model note</span><input name="modelNote" maxLength={120} defaultValue={look?.modelNote ?? ""} /></label>
+            </div>
+            <label className="field"><span>Description *</span><input name="description" required minLength={2} maxLength={220} defaultValue={look?.description} placeholder="Layered denim, leather, and thrifted knits." /></label>
+            <div className="field-row">
+              <label className="field"><span>Not for sale / styled with</span><input name="styledWith" maxLength={200} defaultValue={look?.styledWith ?? ""} /></label>
+              <label className="field"><span>Styling tip</span><input name="stylingNote" maxLength={240} defaultValue={look?.stylingNote ?? ""} /></label>
+            </div>
+            <div className="admin-pin-picker">
+              <span>Tagged pieces ({pins.length}/4) · optional</span>
+              <div className="field-row">
+                <span className="select-wrap"><select value={pinProductId} onChange={(e) => setPinProductId(e.target.value ? Number(e.target.value) : "")} aria-label="Choose a piece to tag">
+                  <option value="">Choose a piece to tag…</option>
+                  {catalog.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select><ChevronDown size={14} /></span>
+                <button type="button" className="btn-secondary" disabled={!pinProductId} onClick={(e) => {
+                  if (!pinProductId) return;
+                  const slot = pins.length;
+                  const x = 25 + (slot % 2) * 50;
+                  const y = 30 + Math.floor(slot / 2) * 35;
+                  setPins((prev) => [...prev, { productId: Number(pinProductId), x, y }]);
+                  setPinProductId("");
+                  setError("");
+                }}>Add tag</button>
+              </div>
+              {pins.length > 0 && (
+                <div className="admin-pin-chips">
+                  {pins.map((pin) => (
+                    <button key={pin.productId} type="button" onClick={() => setPins((prev) => prev.filter((p) => p.productId !== pin.productId))} title="Remove tag">
+                      {pinName(pin.productId)} <X size={12} />
+                    </button>
+                  ))}
+                </div>
+              )}
+              <small>Pick a piece and click the photo to place its pin, or use “Add tag” for the default spot.</small>
+            </div>
+            {error && <p className="field-error" role="alert">{error}</p>}
+            <button className="btn-primary btn-full" type="submit" disabled={busy}>
+              {busy ? <Loader2 size={16} className="spin" /> : <>{mode === "new" ? "Add style look" : "Save look"} <Check size={16} /></>}
+            </button>
           </div>
-          {error && <p className="field-error" role="alert">{error}</p>}
-          <button className="btn-primary btn-full" type="submit" disabled={busy}>
-            {busy ? <Loader2 size={16} className="spin" /> : <>Save look <Check size={16} /></>}
-          </button>
         </form>
       </section>
     </div>

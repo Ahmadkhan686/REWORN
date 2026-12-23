@@ -17,6 +17,7 @@ export default async function AdminPage() {
       user={session}
       storeName={serverConfig.storeName}
       currency={serverConfig.currency}
+      maxImageMb={serverConfig.maxImageMb}
     />
   );
 }

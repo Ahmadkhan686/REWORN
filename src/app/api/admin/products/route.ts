@@ -4,6 +4,7 @@ import type { ProductDoc } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin-guard";
 import { slugify } from "@/lib/catalog";
 import { serverConfig } from "@/lib/config";
+import { MAX_EXTRA_PHOTOS, readProductPhotos } from "@/lib/product-images";
 import { ensureSeeded, toPublicProduct } from "@/lib/store";
 import { errorResponse, fail, v } from "@/lib/validation";
 
@@ -17,7 +18,7 @@ export async function GET() {
     const db = await getDb();
     const rows = await db
       .collection<ProductDoc>("products")
-      .find({}, { projection: { imageData: 0, secondaryImageData: 0 } })
+      .find({}, { projection: { imageData: 0, secondaryImageData: 0, extraImages: 0 } })
       .sort({ id: -1 })
       .limit(300)
       .toArray();
@@ -32,7 +33,9 @@ export async function POST(request: Request) {
     const admin = await requireAdmin();
     const mb = serverConfig.maxImageMb;
     const len = Number(request.headers.get("content-length") || 0);
-    if (len > mb * 1024 * 1024 * 2 + 250_000) fail(413, `Each photo must be under ${mb} MB.`);
+    if (len > mb * 1024 * 1024 * (MAX_EXTRA_PHOTOS + 1) + 250_000) {
+      fail(413, `Each photo must be under ${mb} MB (up to ${MAX_EXTRA_PHOTOS + 1} photos).`);
+    }
 
     const form = await request.formData();
     const name = v.string(form.get("name"), "Piece name", { min: 3, max: 120 });
@@ -57,8 +60,7 @@ export async function POST(request: Request) {
     const isFeatured = v.bool(form.get("isFeatured"));
     const isCutout = v.bool(form.get("isCutout"));
 
-    const image = v.requireImage(form.get("image"), mb);
-    const secondary = v.imageFile(form.get("secondaryImage"), mb);
+    const photos = await readProductPhotos(form, mb);
 
     const db = await getDb();
     const doc: ProductDoc = {
@@ -80,13 +82,13 @@ export async function POST(request: Request) {
       tag,
       description,
       imageUrl: null,
-      imageData: Buffer.from(await image.arrayBuffer()).toString("base64"),
-      imageMime: image.type,
+      imageData: photos.primary.data,
+      imageMime: photos.primary.mime,
       secondaryImageUrl: null,
-      secondaryImageData: secondary
-        ? Buffer.from(await secondary.arrayBuffer()).toString("base64")
-        : null,
-      secondaryImageMime: secondary?.type ?? null,
+      secondaryImageData: photos.secondary?.data ?? null,
+      secondaryImageMime: photos.secondary?.mime ?? null,
+      extraImages: photos.extraImages,
+      userId: admin.id,
       contactEmail,
       instagramHandle,
       manageToken: randomBytes(24).toString("hex"),

@@ -143,6 +143,8 @@ export type PublicProduct = {
   description: string;
   imageUrl: string;
   secondaryImageUrl: string | null;
+  /** Every photo for this piece in display order (primary first). */
+  imageUrls: string[];
   contactEmail: string | null;
   instagramHandle: string | null;
   likesCount: number;

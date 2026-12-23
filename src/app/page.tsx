@@ -6,7 +6,7 @@ import { getLookBySlug, getProductBySlug, getStoreData } from "@/lib/store";
 export const dynamic = "force-dynamic";
 
 type PageProps = {
-  searchParams: Promise<{ piece?: string; look?: string; view?: string }>;
+  searchParams: Promise<{ piece?: string; look?: string; view?: string; upload?: string }>;
 };
 
 export async function generateMetadata({ searchParams }: PageProps): Promise<Metadata> {
@@ -54,6 +54,9 @@ export default async function HomePage({ searchParams }: PageProps) {
       initialLookSlug={params.look ?? null}
       initialView={initialView}
       initialSettings={data.settings}
+      initialUploadTab={
+        params.upload === "look" ? "look" : params.upload === "piece" ? "piece" : null
+      }
     />
   );
 }

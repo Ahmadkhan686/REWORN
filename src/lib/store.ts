@@ -688,11 +688,21 @@ const LEGACY_SAMPLE_SLUGS = [
 export const PUBLIC_PRODUCT_PROJECTION = {
   imageData: 0,
   secondaryImageData: 0,
+  extraImages: 0,
   manageToken: 0,
 } as const;
 
 export function toPublicProduct(row: ProductDoc): PublicProduct {
   const hasSecondary = Boolean(row.secondaryImageMime || row.secondaryImageData);
+  const primary = row.imageUrl ?? `/api/products/${row.id}/image`;
+  const secondary =
+    row.secondaryImageUrl ?? (hasSecondary ? `/api/products/${row.id}/image?slot=2` : null);
+  const extras = (row.extraImages ?? [])
+    .map((_, idx) => `/api/products/${row.id}/image?slot=${idx + 3}`)
+    .filter(Boolean);
+  const imageUrls = [primary, ...(secondary ? [secondary] : []), ...extras].filter(
+    (url, idx, all) => all.indexOf(url) === idx,
+  );
   return {
     id: row.id,
     slug: row.slug,
@@ -711,9 +721,9 @@ export function toPublicProduct(row: ProductDoc): PublicProduct {
     isFeatured: row.isFeatured,
     tag: row.tag,
     description: row.description,
-    imageUrl: row.imageUrl ?? `/api/products/${row.id}/image`,
-    secondaryImageUrl:
-      row.secondaryImageUrl ?? (hasSecondary ? `/api/products/${row.id}/image?slot=2` : null),
+    imageUrl: imageUrls[0] ?? primary,
+    secondaryImageUrl: secondary,
+    imageUrls,
     contactEmail: row.contactEmail,
     instagramHandle: row.instagramHandle,
     likesCount: row.likesCount,
@@ -787,6 +797,8 @@ const PRODUCT_DEFAULTS: Omit<ProductDoc, "id" | "createdAt" | "slug" | "name" | 
   secondaryImageUrl: null,
   secondaryImageData: null,
   secondaryImageMime: null,
+  extraImages: null,
+  userId: null,
   contactEmail: null,
   instagramHandle: null,
   manageToken: null,

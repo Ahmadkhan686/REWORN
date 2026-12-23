@@ -1953,18 +1953,22 @@ export default function RunwayCarousel({
     const ctaKey = `l-${look.id}`;
 
     const ctaDesktopLabel =
-      availableItems.length === 0
-        ? "All pieces claimed"
-        : availableItems.length === 1
+      lookItems.length === 0
+        ? "Explore the rack"
+        : availableItems.length === 0
+          ? "All pieces claimed"
+          : availableItems.length === 1
           ? `Add piece to bag — ${formatPrice(rawSum)}`
           : availableItems.length === 2
             ? "Add both pieces to bag"
             : `Add all ${availableItems.length} to bag`;
 
     const ctaMobileLabel =
-      availableItems.length === 0
-        ? "Sold out"
-        : availableItems.length === 1
+      lookItems.length === 0
+        ? "Explore rack"
+        : availableItems.length === 0
+          ? "Sold out"
+          : availableItems.length === 1
           ? `Add piece — ${formatPrice(rawSum)}`
           : availableItems.length === 2
             ? `Add both — ${formatPrice(discountedSum)}`
@@ -2096,7 +2100,11 @@ export default function RunwayCarousel({
               );
             })}
             {lookItems.length === 0 && (
-              <li className="rw__empty-look">All tagged pieces for this look were removed.</li>
+              <li className="rw__empty-look">
+                {look.pins.length === 0
+                  ? "Style look · no pieces tagged. Browse the full rack to claim 1-of-1 finds."
+                  : "All tagged pieces for this look were removed."}
+              </li>
             )}
           </ul>
 
@@ -2133,22 +2141,26 @@ export default function RunwayCarousel({
           <div className="rw__bundle-row">
             <div className="rw__bundle-copy">
               <span className="rw__bundle-title">
-                {availableItems.length === 0
-                  ? "Look claimed"
-                  : availableItems.length === 1
-                    ? isSoloLook
-                      ? "Solo piece · 1 of 1"
-                      : `1 of ${lookItems.length} left`
-                    : availableItems.length === 2
-                      ? `Pair both & save ${pct}%`
-                      : "Buy solo or bundle"}
+                {lookItems.length === 0
+                  ? "Style look"
+                  : availableItems.length === 0
+                    ? "Look claimed"
+                    : availableItems.length === 1
+                      ? isSoloLook
+                        ? "Solo piece · 1 of 1"
+                        : `1 of ${lookItems.length} left`
+                      : availableItems.length === 2
+                        ? `Pair both & save ${pct}%`
+                        : "Buy solo or bundle"}
               </span>
               <span className="rw__bundle-note">
-                {availableItems.length === 0
-                  ? "Every 1-of-1 piece found a home"
-                  : isMultiBundle
-                    ? `Any ${minItems}+ save ${pct}% · Or buy solo`
-                    : `Mix with any 2nd piece for ${pct}% off`}
+                {lookItems.length === 0
+                  ? "Editorial look · explore the rack for available pieces"
+                  : availableItems.length === 0
+                    ? "Every 1-of-1 piece found a home"
+                    : isMultiBundle
+                      ? `Any ${minItems}+ save ${pct}% · Or buy solo`
+                      : `Mix with any 2nd piece for ${pct}% off`}
               </span>
             </div>
             {availableItems.length > 0 && (
@@ -2163,8 +2175,14 @@ export default function RunwayCarousel({
             className={`rw__cta${bundleLoading === ctaKey ? " is-loading" : ""}`}
             type="button"
             data-rw-all=""
-            disabled={availableItems.length === 0}
-            onClick={() => handleAddGroup(ctaKey, lookItems)}
+            disabled={lookItems.length > 0 && availableItems.length === 0}
+            onClick={() => {
+              if (lookItems.length === 0) {
+                document.getElementById("rack")?.scrollIntoView({ behavior: "smooth" });
+              } else {
+                handleAddGroup(ctaKey, lookItems);
+              }
+            }}
           >
             <span className="rw__cta-add">{ctaDesktopLabel}</span>
             <span className="rw__cta-m">{ctaMobileLabel}</span>

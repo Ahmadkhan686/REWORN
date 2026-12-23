@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Share2,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -54,6 +55,7 @@ type Props = {
   initialLookSlug: string | null;
   initialView: StageMode;
   initialSettings: StoreSettings;
+  initialUploadTab?: UploadTab | null;
 };
 
 const SAMPLE_ORDER_MAP = new Map<string, number>(
@@ -68,6 +70,7 @@ export default function Storefront({
   initialLookSlug,
   initialView,
   initialSettings,
+  initialUploadTab = null,
 }: Props) {
   const pct = Math.round(initialSettings.bundleDiscountRate * 100);
   const [products, setProducts] = useState<PublicProduct[]>(initialProducts);
@@ -134,6 +137,7 @@ export default function Storefront({
   const [ownedLooks, setOwnedLooks] = useState<OwnedRecord[]>([]);
   const [storageReady, setStorageReady] = useState(false);
   const [user, setUser] = useState<MenuUser>(null);
+  const [authReady, setAuthReady] = useState(false);
 
   // Drop alert state
   const [interest, setInterest] = useState<string>("All drops");
@@ -245,6 +249,7 @@ export default function Storefront({
         if (cancelled) return;
         const u: MenuUser = me.user ?? null;
         setUser(u);
+        setAuthReady(true);
         if (!u) return;
         const localBag: BagEntry[] = JSON.parse(localStorage.getItem("reworn.bag.v2") || "[]");
         const localSaved: number[] = JSON.parse(localStorage.getItem("reworn.saved.v2") || "[]");
@@ -273,6 +278,7 @@ export default function Storefront({
         setSavedIds(saved2.ids ?? []);
       } catch {
         // Stay in guest mode on any failure.
+        if (!cancelled) setAuthReady(true);
       }
     })();
     return () => { cancelled = true; };
@@ -361,7 +367,6 @@ export default function Storefront({
             .includes(q),
       )
       .sort((a, b) => {
-        if (a.isSold !== b.isSold) return a.isSold ? 1 : -1;
         if (sort === "price-low") return a.priceCents - b.priceCents;
         if (sort === "price-high") return b.priceCents - a.priceCents;
         if (sort === "popular") return b.likesCount - a.likesCount || b.id - a.id;
@@ -393,8 +398,32 @@ export default function Storefront({
     [setPieceParam],
   );
 
+  /** Ensures the shopper has an account before they can publish a listing or look. */
+  const requireAccount = useCallback(
+    async (next: string) => {
+      if (!authReady) {
+        try {
+          const me = await fetch("/api/auth/me").then((r) => r.json());
+          const u: MenuUser = me.user ?? null;
+          setUser(u);
+          setAuthReady(true);
+          if (u) return true;
+        } catch {
+          // Treat as guest.
+        }
+      } else if (user) {
+        return true;
+      }
+      showToast("Create an account or sign in to list a piece or style look.");
+      window.location.assign(`/login?next=${encodeURIComponent(next)}`);
+      return false;
+    },
+    [authReady, user, showToast],
+  );
+
   const openUpload = useCallback(
-    (tab: UploadTab = "piece") => {
+    async (tab: UploadTab = "piece") => {
+      if (!(await requireAccount(`/?upload=${tab}`))) return;
       setMobileNavOpen(false);
       setManageOpen(false);
       setSavedOpen(false);
@@ -403,11 +432,19 @@ export default function Storefront({
       closeProduct();
       setUploadState({ open: true, tab });
     },
-    [closeProduct],
+    [closeProduct, requireAccount],
   );
 
+  // After signing in via ?upload=..., open the requested upload dialog.
+  useEffect(() => {
+    if (!initialUploadTab || !authReady || !user) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setUploadState({ open: true, tab: initialUploadTab });
+  }, [initialUploadTab, authReady, user]);
+
   const openFitBuilder = useCallback(
-    (seed?: PublicProduct) => {
+    async (seed?: PublicProduct) => {
+      if (!(await requireAccount("/?upload=look"))) return;
       setMobileNavOpen(false);
       setManageOpen(false);
       setSavedOpen(false);
@@ -416,7 +453,7 @@ export default function Storefront({
       closeProduct();
       setFitState({ open: true, seed: seed ?? null });
     },
-    [closeProduct],
+    [closeProduct, requireAccount],
   );
 
   const addItemsToBag = useCallback(
@@ -602,12 +639,21 @@ export default function Storefront({
             className="nav-btn nav-btn--mobile-only"
             onClick={() => openUpload("look")}
           >
-            Post a try-on / look
+            Add a style look
           </button>
         </nav>
 
         <div className="header-actions">
           <AuthMenu user={user} onSignedOut={() => setUser(null)} />
+          <button
+            type="button"
+            className="header-look"
+            onClick={() => openUpload("look")}
+            aria-label="Add a style look"
+          >
+            <Sparkles size={14} strokeWidth={1.7} />
+            <span>Style looks</span>
+          </button>
           <button
             type="button"
             className="header-sell"
@@ -831,9 +877,12 @@ export default function Storefront({
                   type="button"
                   className={`rack-toggle${availableOnly ? " is-on" : ""}`}
                   aria-pressed={availableOnly}
-                  onClick={() => setAvailableOnly((v) => !v)}
+                  onClick={() => {
+                    setAvailableOnly((v) => !v);
+                    setVisibleCount(availableOnly ? products.length : 12);
+                  }}
                 >
-                  Available only
+                  Available only ({availableCount})
                 </button>
 
                 <label className="rack-select">
@@ -851,6 +900,27 @@ export default function Storefront({
                 </label>
               </div>
             </div>
+
+            {products.length > availableCount && (
+              <p className="rack-availability-note" role="status">
+                {availableOnly
+                  ? `Showing available pieces only · ${products.length - availableCount} sold ${
+                      products.length - availableCount === 1 ? "piece" : "pieces"
+                    } hidden.`
+                  : `Showing all ${filteredProducts.length} matching pieces, including ${
+                      products.length - availableCount
+                    } sold.`}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAvailableOnly((v) => !v);
+                    setVisibleCount(availableOnly ? products.length : 12);
+                  }}
+                >
+                  {availableOnly ? "Include sold" : "Available only"}
+                </button>
+              </p>
+            )}
 
             {filteredProducts.length === 0 ? (
               <div className="rack-empty">
@@ -1083,6 +1153,13 @@ export default function Storefront({
                 <button
                   type="button"
                   className="btn-secondary"
+                  onClick={() => openUpload("look")}
+                >
+                  <Sparkles size={14} /> Add a style look
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
                   onClick={() => openFitBuilder()}
                 >
                   <Layers size={14} /> Open Fit Builder
@@ -1136,14 +1213,17 @@ export default function Storefront({
                     id="drop-email"
                     name="email"
                     type="email"
+                    autoComplete="email"
                     required
                     maxLength={254}
                     placeholder="Enter your email address"
+                    suppressHydrationWarning
                   />
                   <button
                     type="submit"
                     disabled={subState === "loading"}
                     aria-label="Join drop list"
+                    suppressHydrationWarning
                   >
                     {subState === "loading" ? (
                       <Loader2 size={18} className="spin" />
@@ -1208,7 +1288,7 @@ export default function Storefront({
                   List a piece
                 </button>
                 <button type="button" onClick={() => openUpload("look")}>
-                  Post a try-on
+                  Add a style look
                 </button>
                 <button type="button" onClick={() => setManageOpen(true)}>
                   My listings
@@ -1316,6 +1396,7 @@ export default function Storefront({
         }}
         onOpenFitBuilder={(seed) => openFitBuilder(seed)}
         onToast={showToast}
+        signedInEmail={user?.email ?? null}
       />
 
       <BagModal

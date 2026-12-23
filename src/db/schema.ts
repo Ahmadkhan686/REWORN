@@ -50,6 +50,10 @@ export type ProductDoc = {
   secondaryImageUrl: string | null;
   secondaryImageData: string | null;
   secondaryImageMime: string | null;
+  /** Additional photos after the primary + legacy secondary slot. */
+  extraImages?: { data: string; mime: string }[] | null;
+  /** Owner account (set when uploaded by a signed-in user). */
+  userId?: number | null;
   contactEmail: string | null;
   instagramHandle: string | null;
   manageToken: string | null;
@@ -76,6 +80,7 @@ export type LookDoc = {
   isCutout: boolean;
   pinsJson: string;
   manageToken: string | null;
+  userId?: number | null;
   isSample: boolean;
   createdAt: Date;
 };

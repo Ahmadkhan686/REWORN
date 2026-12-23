@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { getDb, nextId } from "@/db";
 import type { LookDoc, ProductDoc } from "@/db/schema";
+import { getSessionUser } from "@/lib/auth";
 import { LOOK_TYPES, slugify, type LookPin, type LookType } from "@/lib/catalog";
 import { serverConfig } from "@/lib/config";
 import { getPublicLooks, toPublicLook } from "@/lib/store";
@@ -19,6 +20,9 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const session = await getSessionUser();
+    if (!session) fail(401, "Create an account and sign in before posting a style look.");
+
     const mb = serverConfig.maxImageMb;
     const contentLength = Number(request.headers.get("content-length") || 0);
     if (contentLength > mb * 1024 * 1024 + 150_000) {
@@ -44,8 +48,8 @@ export async function POST(request: Request) {
     } catch {
       fail(400, "Invalid pin selection.");
     }
-    if (!Array.isArray(parsedPins) || parsedPins.length < 1 || parsedPins.length > 4) {
-      fail(400, "Tag between 1 and 4 pieces from your rack.");
+    if (!Array.isArray(parsedPins) || parsedPins.length > 4) {
+      fail(400, "Tag up to 4 pieces from your rack.");
     }
 
     const seen = new Set<number>();
@@ -67,10 +71,12 @@ export async function POST(request: Request) {
     }
 
     const db = await getDb();
-    const found = await db
-      .collection<ProductDoc>("products")
-      .countDocuments({ id: { $in: cleanPins.map((p) => p.productId) } });
-    if (found !== cleanPins.length) fail(400, "One or more tagged pieces no longer exist.");
+    if (cleanPins.length > 0) {
+      const found = await db
+        .collection<ProductDoc>("products")
+        .countDocuments({ id: { $in: cleanPins.map((p) => p.productId) } });
+      if (found !== cleanPins.length) fail(400, "One or more tagged pieces no longer exist.");
+    }
 
     const maxRow = await db
       .collection<LookDoc>("looks")
@@ -87,7 +93,9 @@ export async function POST(request: Request) {
         description ||
         (cleanPins.length === 1
           ? "A solo 1-of-1 thrifted piece styled for fit."
-          : "A mix-and-match thrift edit from the rack."),
+          : cleanPins.length > 1
+            ? "A mix-and-match thrift edit from the rack."
+            : "A styled thrift look from the REWORN. archive."),
       lookType,
       styledWith: styledWith || null,
       modelNote: modelNote || null,
@@ -100,6 +108,7 @@ export async function POST(request: Request) {
       isCutout,
       pinsJson: JSON.stringify(cleanPins),
       manageToken: randomBytes(24).toString("hex"),
+      userId: session.id,
       isSample: false,
       createdAt: new Date(),
     };

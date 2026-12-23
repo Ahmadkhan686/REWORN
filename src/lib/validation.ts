@@ -123,7 +123,18 @@ export const v = {
   requireImage(value: unknown, maxMb: number): File {
     const file = v.imageFile(value, maxMb, true);
     if (!file) fail(400, "Add a photo.");
-    return file;
+    return file as File;
+  },
+  imageFiles(values: unknown[], maxMb: number, maxCount: number): File[] {
+    const valid: File[] = [];
+    const seen = new Set<File>();
+    for (const entry of values) {
+      if (!(entry instanceof File) || entry.size === 0 || seen.has(entry)) continue;
+      seen.add(entry);
+      valid.push(v.imageFile(entry, maxMb) as File);
+      if (valid.length > maxCount) fail(400, `You can add up to ${maxCount + 1} photos per piece.`);
+    }
+    return valid;
   },
 };
 
